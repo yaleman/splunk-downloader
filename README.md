@@ -47,8 +47,3 @@ of official download URLs; it is not enabled automatically.
 
 Installer download request failures also exit 1 with a concise error rather
 than a Python traceback.
-
-Add `--verbose` to report LiveHybrid verification-file availability for matching
-packages on stderr when `--include-livehybrid` is enabled. URLs on stdout are
-unchanged. Metadata is reported as available, not listed, or unknown; it does
-not verify the downloaded file or automatically fetch verification files.
