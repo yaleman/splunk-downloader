@@ -410,6 +410,9 @@ def cli(
             continue
         if link.model_dump() not in [r.model_dump() for r in results]:
             results.add(link)
+    # A missing official listing means potentially incomplete results. Keep the
+    # available URLs, but return 1 unless the explicitly opted-in LiveHybrid
+    # listing succeeded. A failed fallback must not mask the partial failure.
     incomplete = bool(failed_sources) and not livehybrid_succeeded
     if not results:
         if incomplete:
@@ -431,5 +434,6 @@ def cli(
         if download:
             downloader.download_link(result.url)
 
+    # Exit only after printing any available matches for callers to consume.
     if incomplete:
         raise click.exceptions.Exit(1)
