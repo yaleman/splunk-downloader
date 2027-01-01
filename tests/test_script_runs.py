@@ -163,3 +163,55 @@ def test_explicit_livehybrid_fallback(
     result = CliRunner().invoke(cli, ["--include-livehybrid", "enterprise"])
     assert result.exit_code == (0 if feed_status == 200 else 1), result.output
     assert PACKAGE in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("application", "product", "filename"),
+    [
+        ("enterprise", "splunk", "splunk-10.6.3.3-8bd1371c4fd1-linux-amd64.tgz"),
+        (
+            "forwarder",
+            "universalforwarder",
+            "splunkforwarder-10.6.3.3-1ae83f0af013-linux-amd64.tgz",
+        ),
+    ],
+)
+def test_livehybrid_current_format_and_application(
+    application: str,
+    product: str,
+    filename: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    def get(session: requests.Session, url: str, **kwargs: object) -> requests.Response:
+        if url.endswith("downloads.tsv"):
+            result = response(url, 200)
+            result._content = (
+                b"\n# comment\n"
+                b"splunk\t10.6.3.3\thash\tlinux/splunk-10.6.3.3-8bd1371c4fd1-linux-amd64.tgz\tsha512\n"
+                b"universalforwarder\t10.6.3.3\thash\tlinux/splunkforwarder-10.6.3.3-1ae83f0af013-linux-amd64.tgz\tsha512 sig\n"
+            )
+            return result
+        return response(url, 403)
+
+    monkeypatch.setattr(requests.Session, "get", get)
+    result = CliRunner().invoke(
+        cli,
+        [
+            "--include-livehybrid",
+            "-v",
+            "10.6.3.3",
+            "-t",
+            "tgz",
+            "-o",
+            "linux",
+            application,
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert (
+        result.stdout.strip()
+        == f"https://download.splunk.com/products/{product}/releases/10.6.3.3/linux/{filename}"
+    )

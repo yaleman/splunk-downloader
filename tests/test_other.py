@@ -74,5 +74,5 @@ def test_livehybrid(downloader: SplunkDownloader) -> None:
     assert len(results) == 1
     assert str(results[0].version) == "10.0.0"
     assert results[0].os == "linux"
-    assert results[0].package_type == "enterprise"
+    assert results[0].package_type == "tgz"
     assert results[0].url.endswith("linux/splunk-10.0.0-hash-linux-x86_64.tgz")

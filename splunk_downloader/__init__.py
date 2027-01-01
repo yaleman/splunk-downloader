@@ -127,7 +127,9 @@ class SplunkDownloader:
                 )
         return retlinks
 
-    def parse_livehybrid(self) -> Generator[LinkData, None, None]:
+    def parse_livehybrid(
+        self, application: str | None = None
+    ) -> Generator[LinkData, None, None]:
         cache_path = Path("./cache") / "livehybrid.tsv"
         url = "https://livehybrid.github.io/downloadSplunk/downloads.tsv"
         if cache_path.exists() and os.stat(cache_path).st_mtime > time.time() - 86400:
@@ -138,25 +140,42 @@ class SplunkDownloader:
             data_content = self.download_page(url, cache_path).decode("utf-8")
 
         tsv_reader = csv.reader(data_content.splitlines(keepends=False), delimiter="\t")
+        products = {
+            "splunk": "splunk",
+            "enterprise": "splunk",
+            "universalforwarder": "universalforwarder",
+            "forwarder": "universalforwarder",
+        }
         for row in tsv_reader:
-            if row[0].strip().startswith("#"):
+            if not row or not row[0].strip() or row[0].strip().startswith("#"):
                 continue
-            try:
-                (package_type, version, _filehash, paths) = row
-            except ValueError as e:
-                logger.error("Failed to parse row {}: {}", row, e)
+            if len(row) not in (4, 5):
+                logger.warning("Invalid LiveHybrid row: expected four or five columns")
+                continue
+
+            # The current feed adds a fifth verification-files column. The
+            # first four fields retain their original meanings.
+            product, release, _filehash, paths = row[:4]
+            product = products.get(product)
+            if product is None:
+                continue
+            if application is not None and product != products.get(application):
                 continue
 
             for package_path in paths.split():
-                # eg https://download.splunk.com/products/splunk/releases/10.4.4/windows/splunk-10.4.4-f0f12fcdcaa1-windows-x64.msi
-                this_link = LinkData(
-                    os=package_path.split("/")[0],
-                    arch=get_arch_from_package(package_path),
-                    package_type=package_type,
-                    url=f"https://download.splunk.com/products/splunk/releases/{version}/{package_path}",
-                    version=Version(version),
+                url = (
+                    f"https://download.splunk.com/products/{product}/"
+                    f"releases/{release}/{package_path}"
                 )
-                yield this_link
+                try:
+                    data = get_data_from_url(url)
+                except ValueError as exc:
+                    logger.warning(
+                        "Invalid LiveHybrid package path {}: {}", package_path, exc
+                    )
+                    continue
+                if data is not None:
+                    yield data
 
     def download_link(self, url: str) -> bool:
         """downloads a link"""
@@ -380,7 +399,7 @@ def cli(
     livehybrid_succeeded = False
     if include_livehybrid:
         try:
-            links.extend(list(downloader.parse_livehybrid()))
+            links.extend(list(downloader.parse_livehybrid(application)))
             livehybrid_succeeded = True
             successful_sources += 1
         except requests.RequestException as exc:
