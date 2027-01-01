@@ -8,6 +8,7 @@ import time
 import urllib.parse
 from collections.abc import Generator
 from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
@@ -24,14 +25,22 @@ from .models import LinkData, SeenData
 PACKAGE_MATCHER = re.compile(r"(" + "|".join(PACKAGES) + ")$")
 VERSION_FINDER = re.compile(r"releases\/(?P<version>[^\/]+)\/(?P<os>[^\/]+)")
 
-PACKAGE_VERSION = "0.2.3"
+try:
+    PACKAGE_VERSION = version("splunk-downloader")
+except PackageNotFoundError:
+    # Standalone builds may lack installed package metadata.
+    PACKAGE_VERSION = "0.2.4"
+
+
+class LiveHybridFormatError(ValueError):
+    """The LiveHybrid feed no longer matches the supported schema."""
 
 
 class SplunkDownloader:
-    def __init__(self, cache: bool) -> None:
+    def __init__(self, cache: bool, user_agent: str | None = None) -> None:
         self.session = requests.Session()
         self.session.headers.update(
-            {"User-Agent": f"splunk-downloader/{PACKAGE_VERSION}"}
+            {"User-Agent": user_agent or f"splunk-downloader/{PACKAGE_VERSION}"}
         )
         self.cache = cache
 
@@ -79,11 +88,7 @@ class SplunkDownloader:
                 logger.info(
                     "Cached file not found, downloading {} to {}", url, cache_file
                 )
-                try:
-                    self.download_page(url, cache_file=cache_file)
-                except Exception as e:  # noqa: BLE001
-                    logger.error("Failed to download page {}: {}", url, e)
-                    return []
+                self.download_page(url, cache_file=cache_file)
             else:
                 update_time = os.stat(cache_file).st_mtime
                 file_age = round(datetime.now(UTC).timestamp() - update_time, 0)
@@ -126,7 +131,9 @@ class SplunkDownloader:
                 )
         return retlinks
 
-    def parse_livehybrid(self) -> Generator[LinkData, None, None]:
+    def parse_livehybrid(
+        self, application: str | None = None
+    ) -> Generator[LinkData, None, None]:
         cache_path = Path("./cache") / "livehybrid.tsv"
         url = "https://livehybrid.github.io/downloadSplunk/downloads.tsv"
         if cache_path.exists() and os.stat(cache_path).st_mtime > time.time() - 86400:
@@ -137,25 +144,63 @@ class SplunkDownloader:
             data_content = self.download_page(url, cache_path).decode("utf-8")
 
         tsv_reader = csv.reader(data_content.splitlines(keepends=False), delimiter="\t")
-        for row in tsv_reader:
+        products = {
+            "splunk": "splunk",
+            "enterprise": "splunk",
+            "universalforwarder": "universalforwarder",
+            "forwarder": "universalforwarder",
+        }
+        known_os = {"linux", "windows", "osx", "solaris", "freebsd", "aix"}
+        for line_number, row in enumerate(tsv_reader, start=1):
+            if not row or all(not field.strip() for field in row):
+                continue
             if row[0].strip().startswith("#"):
                 continue
+            if len(row) not in (4, 5):
+                raise LiveHybridFormatError(
+                    f"line {line_number}: expected four or five columns, got {len(row)}"
+                )
+
+            # The fifth column contains optional verification-file metadata.
+            # It is deliberately ignored; package URLs remain the only output.
+            source_product, release, build, paths = row[:4]
+            product = products.get(source_product)
+            if product is None:
+                raise LiveHybridFormatError(
+                    f"line {line_number}: unknown product {source_product!r}"
+                )
             try:
-                (package_type, version, _filehash, paths) = row
-            except ValueError as e:
-                logger.error("Failed to parse row {}: {}", row, e)
-                continue
+                Version(release)
+            except ValueError as exc:
+                raise LiveHybridFormatError(
+                    f"line {line_number}: invalid release {release!r}"
+                ) from exc
+            if not build.strip():
+                raise LiveHybridFormatError(f"line {line_number}: missing build")
 
             for package_path in paths.split():
-                # eg https://download.splunk.com/products/splunk/releases/10.4.4/windows/splunk-10.4.4-f0f12fcdcaa1-windows-x64.msi
-                this_link = LinkData(
-                    os=package_path.split("/")[0],
-                    arch=get_arch_from_package(package_path),
-                    package_type=package_type,
-                    url=f"https://download.splunk.com/products/splunk/releases/{version}/{package_path}",
-                    version=Version(version),
+                parts = package_path.split("/")
+                if (
+                    len(parts) != 2
+                    or parts[0] not in known_os
+                    or not parts[1]
+                    or not PACKAGE_MATCHER.search(parts[1])
+                    or any(c in package_path for c in ("?", "#", "\\", "%"))
+                ):
+                    raise LiveHybridFormatError(
+                        f"line {line_number}: invalid package path {package_path!r}"
+                    )
+                url = (
+                    f"https://download.splunk.com/products/{product}/"
+                    f"releases/{release}/{package_path}"
                 )
-                yield this_link
+                data = get_data_from_url(url)
+                if data is None:
+                    raise LiveHybridFormatError(
+                        f"line {line_number}: invalid package path {package_path!r}"
+                    )
+                if application is None or product == products.get(application):
+                    yield data
 
     def download_link(self, url: str) -> bool:
         """downloads a link"""
@@ -168,9 +213,8 @@ class SplunkDownloader:
         try:
             download_response = self.session.get(url, timeout=300)
             download_response.raise_for_status()
-        except requests.exceptions.Timeout as timeout_error:
-            logger.error("Timed out downloading from {}: {}", url, timeout_error)
-            return False
+        except requests.RequestException as exc:
+            raise click.ClickException(f"Download failed for {url}: {exc}") from exc
         filename = url.split("/")[-1]
         with open(filename, "wb") as download_handle:
             logger.info(
@@ -310,6 +354,11 @@ def setup_logging(
     default=False,
     help="Include links from https://livehybrid.github.io/downloadSplunk/ in the results.",
 )
+@click.option(
+    "--user-agent",
+    envvar="SPLUNK_DOWNLOADER_USER_AGENT",
+    help="Override the HTTP User-Agent header.",
+)
 def cli(
     application: str | None = None,
     debug: bool = False,
@@ -321,10 +370,11 @@ def cli(
     arch: str | None = None,
     latest: bool = False,
     include_livehybrid: bool = False,
+    user_agent: str | None = None,
 ) -> None:
     """does the CLI thing"""
     setup_logging(logger, debug)
-    downloader = SplunkDownloader(cache=cached)
+    downloader = SplunkDownloader(cache=cached, user_agent=user_agent)
 
     if application is None:
         return
@@ -352,24 +402,40 @@ def cli(
         logger.debug("looking for package type: {}", packagetype)
 
     results: set[LinkData] = set()
-    links = downloader.get_and_parse(url=URLS[application], cached=cached)
-    try:
-        links = links + downloader.get_and_parse(
-            url=URLS[f"{application}_current"], cached=cached
-        )
-    except KeyError:
-        pass
+    raw_links: list[str] = []
+    successful_sources = 0
+    failed_sources: list[str] = []
+    for key in (application, f"{application}_current"):
+        url = URLS.get(key)
+        if url is None:
+            continue
+        try:
+            raw_links.extend(downloader.get_and_parse(url=url, cached=cached))
+            successful_sources += 1
+        except requests.RequestException as exc:
+            message = f"{url}: {exc}"
+            failed_sources.append(message)
+            click.echo(f"Warning: release listing unavailable: {message}", err=True)
 
-    links: list[LinkData | None] = [
-        get_data_from_url(link) for link in links if get_data_from_url(link) is not None
+    links = [
+        data for link in raw_links if (data := get_data_from_url(link)) is not None
     ]
-    links: list[LinkData] = [link for link in links if link is not None]
 
+    livehybrid_succeeded = False
     if include_livehybrid:
         try:
-            links.extend(downloader.parse_livehybrid())
-        except Exception as e:  # noqa: BLE001
-            logger.error("Failed to include livehybrid links: {}", e)
+            links.extend(list(downloader.parse_livehybrid(application)))
+            livehybrid_succeeded = True
+            successful_sources += 1
+        except LiveHybridFormatError as exc:
+            failed_sources.append(f"livehybrid: {exc}")
+            click.echo(f"Warning: LiveHybrid format error: {exc}", err=True)
+        except requests.RequestException as exc:
+            failed_sources.append(f"livehybrid: {exc}")
+            click.echo(f"Warning: livehybrid listing unavailable: {exc}", err=True)
+
+    if not successful_sources:
+        raise click.ClickException("No release listings could be fetched.")
 
     for link in links:
         logger.debug("Checking link {}", link)
@@ -391,7 +457,15 @@ def cli(
             continue
         if link.model_dump() not in [r.model_dump() for r in results]:
             results.add(link)
+    # A missing official listing means potentially incomplete results. Keep the
+    # available URLs, but return 1 unless the explicitly opted-in LiveHybrid
+    # listing succeeded. A failed fallback must not mask the partial failure.
+    incomplete = bool(failed_sources) and not livehybrid_succeeded
     if not results:
+        if incomplete:
+            raise click.ClickException(
+                "No matching releases found; one or more release listings were unavailable."
+            )
         logger.error("No results found")
         return
 
@@ -406,3 +480,7 @@ def cli(
         print(result.url)
         if download:
             downloader.download_link(result.url)
+
+    # Exit only after printing any available matches for callers to consume.
+    if incomplete:
+        raise click.exceptions.Exit(1)
