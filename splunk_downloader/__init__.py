@@ -28,10 +28,10 @@ PACKAGE_VERSION = "0.2.3"
 
 
 class SplunkDownloader:
-    def __init__(self, cache: bool) -> None:
+    def __init__(self, cache: bool, user_agent: str | None = None) -> None:
         self.session = requests.Session()
         self.session.headers.update(
-            {"User-Agent": f"splunk-downloader/{PACKAGE_VERSION}"}
+            {"User-Agent": user_agent or f"splunk-downloader/{PACKAGE_VERSION}"}
         )
         self.cache = cache
 
@@ -79,11 +79,7 @@ class SplunkDownloader:
                 logger.info(
                     "Cached file not found, downloading {} to {}", url, cache_file
                 )
-                try:
-                    self.download_page(url, cache_file=cache_file)
-                except Exception as e:  # noqa: BLE001
-                    logger.error("Failed to download page {}: {}", url, e)
-                    return []
+                self.download_page(url, cache_file=cache_file)
             else:
                 update_time = os.stat(cache_file).st_mtime
                 file_age = round(datetime.now(UTC).timestamp() - update_time, 0)
@@ -310,6 +306,11 @@ def setup_logging(
     default=False,
     help="Include links from https://livehybrid.github.io/downloadSplunk/ in the results.",
 )
+@click.option(
+    "--user-agent",
+    envvar="SPLUNK_DOWNLOADER_USER_AGENT",
+    help="Override the HTTP User-Agent header.",
+)
 def cli(
     application: str | None = None,
     debug: bool = False,
@@ -321,10 +322,11 @@ def cli(
     arch: str | None = None,
     latest: bool = False,
     include_livehybrid: bool = False,
+    user_agent: str | None = None,
 ) -> None:
     """does the CLI thing"""
     setup_logging(logger, debug)
-    downloader = SplunkDownloader(cache=cached)
+    downloader = SplunkDownloader(cache=cached, user_agent=user_agent)
 
     if application is None:
         return
@@ -352,24 +354,35 @@ def cli(
         logger.debug("looking for package type: {}", packagetype)
 
     results: set[LinkData] = set()
-    links = downloader.get_and_parse(url=URLS[application], cached=cached)
-    try:
-        links = links + downloader.get_and_parse(
-            url=URLS[f"{application}_current"], cached=cached
-        )
-    except KeyError:
-        pass
+    raw_links: list[str] = []
+    successful_sources = 0
+    failed_sources: list[str] = []
+    for key in (application, f"{application}_current"):
+        url = URLS.get(key)
+        if url is None:
+            continue
+        try:
+            raw_links.extend(downloader.get_and_parse(url=url, cached=cached))
+            successful_sources += 1
+        except requests.RequestException as exc:
+            message = f"{url}: {exc}"
+            failed_sources.append(message)
+            click.echo(f"Warning: release listing unavailable: {message}", err=True)
 
-    links: list[LinkData | None] = [
-        get_data_from_url(link) for link in links if get_data_from_url(link) is not None
+    links = [
+        data for link in raw_links if (data := get_data_from_url(link)) is not None
     ]
-    links: list[LinkData] = [link for link in links if link is not None]
 
     if include_livehybrid:
         try:
-            links.extend(downloader.parse_livehybrid())
-        except Exception as e:  # noqa: BLE001
-            logger.error("Failed to include livehybrid links: {}", e)
+            links.extend(list(downloader.parse_livehybrid()))
+            successful_sources += 1
+        except requests.RequestException as exc:
+            failed_sources.append(f"livehybrid: {exc}")
+            click.echo(f"Warning: livehybrid listing unavailable: {exc}", err=True)
+
+    if not successful_sources:
+        raise click.ClickException("No release listings could be fetched.")
 
     for link in links:
         logger.debug("Checking link {}", link)
@@ -392,6 +405,10 @@ def cli(
         if link.model_dump() not in [r.model_dump() for r in results]:
             results.add(link)
     if not results:
+        if failed_sources:
+            raise click.ClickException(
+                "No matching releases found; one or more release listings were unavailable."
+            )
         logger.error("No results found")
         return
 

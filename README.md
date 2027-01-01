@@ -27,3 +27,19 @@ Options:
                                   os/package/arch combination.
   --help                          Show this message and exit.
 ```
+
+## Download listing failures
+
+The current and previous releases pages are fetched independently. If one fails
+(for example, HTTP 403), available matches are still printed with a warning on
+stderr. If no listing can be fetched, or no matches are found while a listing
+is unavailable, the command exits nonzero instead of reporting a misleading
+empty result.
+
+To specify a custom HTTP User-Agent, use `--user-agent 'your-client/1.0'` or
+set `SPLUNK_DOWNLOADER_USER_AGENT`. The default remains the downloader's
+own versioned user agent. This is not a guarantee that Splunk's server will
+accept the request.
+
+`--include-livehybrid` explicitly includes the community-maintained listing
+of official download URLs; it is not enabled automatically.
