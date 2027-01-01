@@ -29,7 +29,7 @@ try:
     PACKAGE_VERSION = version("splunk-downloader")
 except PackageNotFoundError:
     # Standalone builds may lack installed package metadata.
-    PACKAGE_VERSION = "0.2.3"
+    PACKAGE_VERSION = "0.2.4"
 
 
 class SplunkDownloader:
