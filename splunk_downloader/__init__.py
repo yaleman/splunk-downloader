@@ -32,6 +32,10 @@ except PackageNotFoundError:
     PACKAGE_VERSION = "0.2.4"
 
 
+class LiveHybridFormatError(ValueError):
+    """The LiveHybrid feed no longer matches the supported schema."""
+
+
 class SplunkDownloader:
     def __init__(self, cache: bool, user_agent: str | None = None) -> None:
         self.session = requests.Session()
@@ -146,35 +150,56 @@ class SplunkDownloader:
             "universalforwarder": "universalforwarder",
             "forwarder": "universalforwarder",
         }
-        for row in tsv_reader:
-            if not row or not row[0].strip() or row[0].strip().startswith("#"):
+        known_os = {"linux", "windows", "osx", "solaris", "freebsd", "aix"}
+        for line_number, row in enumerate(tsv_reader, start=1):
+            if not row or all(not field.strip() for field in row):
+                continue
+            if row[0].strip().startswith("#"):
                 continue
             if len(row) not in (4, 5):
-                logger.warning("Invalid LiveHybrid row: expected four or five columns")
-                continue
+                raise LiveHybridFormatError(
+                    f"line {line_number}: expected four or five columns, got {len(row)}"
+                )
 
-            # The current feed adds a fifth verification-files column. The
-            # first four fields retain their original meanings.
-            product, release, _filehash, paths = row[:4]
-            product = products.get(product)
+            # The fifth column contains optional verification-file metadata.
+            # It is deliberately ignored; package URLs remain the only output.
+            source_product, release, build, paths = row[:4]
+            product = products.get(source_product)
             if product is None:
-                continue
-            if application is not None and product != products.get(application):
-                continue
+                raise LiveHybridFormatError(
+                    f"line {line_number}: unknown product {source_product!r}"
+                )
+            try:
+                Version(release)
+            except ValueError as exc:
+                raise LiveHybridFormatError(
+                    f"line {line_number}: invalid release {release!r}"
+                ) from exc
+            if not build.strip():
+                raise LiveHybridFormatError(f"line {line_number}: missing build")
 
             for package_path in paths.split():
+                parts = package_path.split("/")
+                if (
+                    len(parts) != 2
+                    or parts[0] not in known_os
+                    or not parts[1]
+                    or not PACKAGE_MATCHER.search(parts[1])
+                    or any(c in package_path for c in ("?", "#", "\\", "%"))
+                ):
+                    raise LiveHybridFormatError(
+                        f"line {line_number}: invalid package path {package_path!r}"
+                    )
                 url = (
                     f"https://download.splunk.com/products/{product}/"
                     f"releases/{release}/{package_path}"
                 )
-                try:
-                    data = get_data_from_url(url)
-                except ValueError as exc:
-                    logger.warning(
-                        "Invalid LiveHybrid package path {}: {}", package_path, exc
+                data = get_data_from_url(url)
+                if data is None:
+                    raise LiveHybridFormatError(
+                        f"line {line_number}: invalid package path {package_path!r}"
                     )
-                    continue
-                if data is not None:
+                if application is None or product == products.get(application):
                     yield data
 
     def download_link(self, url: str) -> bool:
@@ -402,6 +427,9 @@ def cli(
             links.extend(list(downloader.parse_livehybrid(application)))
             livehybrid_succeeded = True
             successful_sources += 1
+        except LiveHybridFormatError as exc:
+            failed_sources.append(f"livehybrid: {exc}")
+            click.echo(f"Warning: LiveHybrid format error: {exc}", err=True)
         except requests.RequestException as exc:
             failed_sources.append(f"livehybrid: {exc}")
             click.echo(f"Warning: livehybrid listing unavailable: {exc}", err=True)

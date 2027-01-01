@@ -47,3 +47,7 @@ of official download URLs; it is not enabled automatically.
 
 Installer download request failures also exit 1 with a concise error rather
 than a Python traceback.
+
+LiveHybrid supports the original four-column TSV and the current fifth
+verification-metadata column (ignored). Unexpected row formats are reported as
+an unavailable fallback, rather than silently dropping releases.

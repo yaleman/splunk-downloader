@@ -15,3 +15,7 @@
 - Tests must use temporary paths for filesystem writes, caches and subprocess
   working directories, and mock network requests. Run `mise check` before
   considering code changes complete.
+- LiveHybrid parsing must enforce the supported four- or five-column TSV
+  layout, product, version, build and package path. Ignore the optional
+  verification metadata. A malformed feed must not count as a successful
+  fallback or silently omit releases. Regression tests must cover schema drift.

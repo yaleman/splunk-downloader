@@ -215,3 +215,61 @@ def test_livehybrid_current_format_and_application(
         result.stdout.strip()
         == f"https://download.splunk.com/products/{product}/releases/10.6.3.3/linux/{filename}"
     )
+
+
+@pytest.mark.parametrize(
+    "bad_row",
+    [
+        "splunk\t10.6.3.3\thash",
+        "splunk\t10.6.3.3\thash\tlinux/example.tgz\tsha512\textra",
+        "unknown-product\t10.6.3.3\thash\tlinux/example.tgz\tsha512",
+        "splunk\tbroken-version\thash\tlinux/example.tgz\tsha512",
+        "splunk\t10.6.3.3\t\tlinux/example.tgz\tsha512",
+        "splunk\t10.6.3.3\thash\tunknown/example.tgz\tsha512",
+        "splunk\t10.6.3.3\thash\tlinux/example.unknown\tsha512",
+        "splunk\t10.6.3.3\thash\t../example.tgz\tsha512",
+        "splunk\t10.6.3.3\thash\tlinux/../example.tgz\tsha512",
+    ],
+)
+def test_livehybrid_schema_drift_is_not_silent(
+    bad_row: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    def get(session: requests.Session, url: str, **kwargs: object) -> requests.Response:
+        if url.endswith("downloads.tsv"):
+            result = response(url, 200)
+            result._content = (
+                "splunk\t10.6.3.3\thash\tlinux/splunk-10.6.3.3-8bd1371c4fd1-linux-amd64.tgz\tsha512\n"
+                + bad_row
+                + "\n"
+            ).encode()
+            return result
+        return response(url, 403)
+
+    monkeypatch.setattr(requests.Session, "get", get)
+    result = CliRunner().invoke(
+        cli, ["--include-livehybrid", "-t", "tgz", "enterprise"]
+    )
+    assert result.exit_code == 1, result.output
+    assert "LiveHybrid format error" in result.stderr
+    assert result.stdout.strip() == ""
+
+
+def test_livehybrid_valid_empty_package_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    def get(session: requests.Session, url: str, **kwargs: object) -> requests.Response:
+        if url.endswith("downloads.tsv"):
+            result = response(url, 200)
+            result._content = b"splunk\t10.6.3.3\thash\t\t\n"
+            return result
+        return response(url, 200)
+
+    monkeypatch.setattr(requests.Session, "get", get)
+    result = CliRunner().invoke(cli, ["--include-livehybrid", "enterprise"])
+    assert result.exit_code == 0, result.output
+    assert PACKAGE in result.stdout
+    assert "LiveHybrid format error" not in result.stderr
