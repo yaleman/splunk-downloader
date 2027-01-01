@@ -8,6 +8,7 @@ import time
 import urllib.parse
 from collections.abc import Generator
 from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,11 @@ from .models import LinkData, SeenData
 PACKAGE_MATCHER = re.compile(r"(" + "|".join(PACKAGES) + ")$")
 VERSION_FINDER = re.compile(r"releases\/(?P<version>[^\/]+)\/(?P<os>[^\/]+)")
 
-PACKAGE_VERSION = "0.2.3"
+try:
+    PACKAGE_VERSION = version("splunk-downloader")
+except PackageNotFoundError:
+    # Standalone builds may lack installed package metadata.
+    PACKAGE_VERSION = "0.2.3"
 
 
 class SplunkDownloader:
@@ -164,9 +169,8 @@ class SplunkDownloader:
         try:
             download_response = self.session.get(url, timeout=300)
             download_response.raise_for_status()
-        except requests.exceptions.Timeout as timeout_error:
-            logger.error("Timed out downloading from {}: {}", url, timeout_error)
-            return False
+        except requests.RequestException as exc:
+            raise click.ClickException(f"Download failed for {url}: {exc}") from exc
         filename = url.split("/")[-1]
         with open(filename, "wb") as download_handle:
             logger.info(
@@ -373,9 +377,11 @@ def cli(
         data for link in raw_links if (data := get_data_from_url(link)) is not None
     ]
 
+    livehybrid_succeeded = False
     if include_livehybrid:
         try:
             links.extend(list(downloader.parse_livehybrid()))
+            livehybrid_succeeded = True
             successful_sources += 1
         except requests.RequestException as exc:
             failed_sources.append(f"livehybrid: {exc}")
@@ -404,8 +410,9 @@ def cli(
             continue
         if link.model_dump() not in [r.model_dump() for r in results]:
             results.add(link)
+    incomplete = bool(failed_sources) and not livehybrid_succeeded
     if not results:
-        if failed_sources:
+        if incomplete:
             raise click.ClickException(
                 "No matching releases found; one or more release listings were unavailable."
             )
@@ -423,3 +430,6 @@ def cli(
         print(result.url)
         if download:
             downloader.download_link(result.url)
+
+    if incomplete:
+        raise click.exceptions.Exit(1)

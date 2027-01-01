@@ -32,9 +32,10 @@ Options:
 
 The current and previous releases pages are fetched independently. If one fails
 (for example, HTTP 403), available matches are still printed with a warning on
-stderr. If no listing can be fetched, or no matches are found while a listing
-is unavailable, the command exits nonzero instead of reporting a misleading
-empty result.
+stderr, but the command exits 1 because the results may be incomplete. If
+LiveHybrid is explicitly enabled and successfully fetched, unavailable official
+listings do not force a nonzero exit. If no listing can be fetched, or no
+matches are found with incomplete listings, the command reports a clear error.
 
 To specify a custom HTTP User-Agent, use `--user-agent 'your-client/1.0'` or
 set `SPLUNK_DOWNLOADER_USER_AGENT`. The default remains the downloader's
@@ -43,3 +44,6 @@ accept the request.
 
 `--include-livehybrid` explicitly includes the community-maintained listing
 of official download URLs; it is not enabled automatically.
+
+Installer download request failures also exit 1 with a concise error rather
+than a Python traceback.

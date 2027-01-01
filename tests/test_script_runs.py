@@ -38,7 +38,7 @@ def test_one_listing_forbidden(
     if cached:
         args.insert(0, "--cached")
     result = CliRunner().invoke(cli, args)
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert PACKAGE in result.stdout
     assert get.call_count == 2
     if cached:
@@ -78,3 +78,88 @@ def test_user_agent(
     result = CliRunner().invoke(cli, args)
     assert result.exit_code == 0, result.output
     assert seen == ["Example client/1.0"] * 2
+
+
+@pytest.mark.parametrize("error", [403, 404, 500, "timeout", "connection"])
+def test_listing_request_errors_are_captured(
+    error: int | str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    def get(session: requests.Session, url: str, **kwargs: object) -> requests.Response:
+        if url == URLS["enterprise_current"]:
+            if error == "timeout":
+                raise requests.Timeout("request timed out")
+            if error == "connection":
+                raise requests.ConnectionError("network unavailable")
+            assert isinstance(error, int)
+            return response(url, error)
+        return response(url, 200)
+
+    monkeypatch.setattr(requests.Session, "get", get)
+    result = CliRunner().invoke(cli, ["enterprise"])
+    assert result.exit_code == 1, result.output
+    assert PACKAGE in result.stdout
+    assert "Warning: release listing unavailable" in result.stderr
+
+
+@pytest.mark.parametrize("error", [403, 404, 500, "timeout", "connection"])
+def test_package_request_errors_are_captured(
+    error: int | str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    def get(session: requests.Session, url: str, **kwargs: object) -> requests.Response:
+        if url == PACKAGE:
+            if error == "timeout":
+                raise requests.Timeout("request timed out")
+            if error == "connection":
+                raise requests.ConnectionError("network unavailable")
+            assert isinstance(error, int)
+            return response(url, error)
+        return response(url, 200)
+
+    monkeypatch.setattr(requests.Session, "get", get)
+    result = CliRunner().invoke(cli, ["-D", "enterprise"], input="yes\n")
+    assert result.exit_code != 0
+    assert "Error: Download failed" in result.stderr
+    assert "Traceback" not in result.output
+    assert not (tmp_path / Path(PACKAGE).name).exists()
+
+
+def test_default_user_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from importlib.metadata import version
+
+    monkeypatch.chdir(tmp_path)
+    seen = []
+
+    def get(session: requests.Session, url: str, **kwargs: object) -> requests.Response:
+        seen.append(session.headers["User-Agent"])
+        return response(url, 200)
+
+    monkeypatch.setattr(requests.Session, "get", get)
+    monkeypatch.delenv("SPLUNK_DOWNLOADER_USER_AGENT", raising=False)
+    result = CliRunner().invoke(cli, ["enterprise"])
+    assert result.exit_code == 0
+    assert seen == [f"splunk-downloader/{version('splunk-downloader')}"] * 2
+
+
+@pytest.mark.parametrize("feed_status", [200, 403])
+def test_explicit_livehybrid_fallback(
+    feed_status: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    def get(session: requests.Session, url: str, **kwargs: object) -> requests.Response:
+        if url == URLS["enterprise_current"]:
+            return response(url, 403)
+        if url.endswith("downloads.tsv"):
+            result = response(url, feed_status)
+            result._content = b"enterprise\t10.6.3.3\thash\tlinux/splunk-10.6.3.3-8bd1371c4fd1-linux-amd64.tgz\n"
+            return result
+        return response(url, 200)
+
+    monkeypatch.setattr(requests.Session, "get", get)
+    result = CliRunner().invoke(cli, ["--include-livehybrid", "enterprise"])
+    assert result.exit_code == (0 if feed_status == 200 else 1), result.output
+    assert PACKAGE in result.stdout
