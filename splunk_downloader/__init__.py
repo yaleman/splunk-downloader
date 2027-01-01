@@ -20,7 +20,7 @@ from loguru import logger
 from packaging.version import Version
 
 from .constants import PACKAGES, TARGET_LINK_ATTR, TARGET_LINK_ATTR_FALLBACK, URLS
-from .models import LinkData, SeenData
+from .models import LinkData, SeenData, VerificationFiles
 
 PACKAGE_MATCHER = re.compile(r"(" + "|".join(PACKAGES) + ")$")
 VERSION_FINDER = re.compile(r"releases\/(?P<version>[^\/]+)\/(?P<os>[^\/]+)")
@@ -39,6 +39,7 @@ class SplunkDownloader:
             {"User-Agent": user_agent or f"splunk-downloader/{PACKAGE_VERSION}"}
         )
         self.cache = cache
+        self.livehybrid_verification: dict[str, VerificationFiles] = {}
 
     def download_page(self, url: str, cache_file: Path | None) -> bytes:
         """download the page and store it if cache_file is set"""
@@ -156,6 +157,7 @@ class SplunkDownloader:
             # The current feed adds a fifth verification-files column. The
             # first four fields retain their original meanings.
             product, release, _filehash, paths = row[:4]
+            metadata = row[4] if len(row) == 5 else ""
             product = products.get(product)
             if product is None:
                 continue
@@ -175,6 +177,9 @@ class SplunkDownloader:
                     )
                     continue
                 if data is not None:
+                    self.livehybrid_verification[data.url] = (
+                        VerificationFiles.from_feed(metadata, package_path)
+                    )
                     yield data
 
     def download_link(self, url: str) -> bool:
@@ -334,6 +339,11 @@ def setup_logging(
     envvar="SPLUNK_DOWNLOADER_USER_AGENT",
     help="Override the HTTP User-Agent header.",
 )
+@click.option(
+    "--verbose",
+    is_flag=True,
+    help="Show matching LiveHybrid verification-file metadata on stderr.",
+)
 def cli(
     application: str | None = None,
     debug: bool = False,
@@ -346,6 +356,7 @@ def cli(
     latest: bool = False,
     include_livehybrid: bool = False,
     user_agent: str | None = None,
+    verbose: bool = False,
 ) -> None:
     """does the CLI thing"""
     setup_logging(logger, debug)
@@ -447,9 +458,22 @@ def cli(
     if latest:
         endstate = filter_by_latest(endstate)
 
-    # output stage
+    def availability(value: bool | None) -> str:
+        if value is None:
+            return "unknown"
+        return "available" if value else "not listed"
+
+    # output stage; keep stdout machine-readable even in verbose mode.
     for result in endstate:
         print(result.url)
+        if verbose and include_livehybrid:
+            verification = downloader.livehybrid_verification.get(result.url)
+            if verification is not None:
+                click.echo(f"LiveHybrid: {result.url.rsplit('/', 1)[-1]}", err=True)
+                click.echo(f"  SHA-512: {availability(verification.sha512)}", err=True)
+                click.echo(
+                    f"  Signature: {availability(verification.signature)}", err=True
+                )
         if download:
             downloader.download_link(result.url)
 

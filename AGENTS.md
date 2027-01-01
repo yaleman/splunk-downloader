@@ -15,3 +15,6 @@
 - Tests must use temporary paths for filesystem writes, caches and subprocess
   working directories, and mock network requests. Run `mise check` before
   considering code changes complete.
+- Keep stdout machine-readable: one matching URL per line. With both
+  `--verbose` and `--include-livehybrid`, report matching verification-file
+  availability on stderr only; metadata is not a cryptographic verification.

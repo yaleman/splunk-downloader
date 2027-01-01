@@ -215,3 +215,34 @@ def test_livehybrid_current_format_and_application(
         result.stdout.strip()
         == f"https://download.splunk.com/products/{product}/releases/10.6.3.3/linux/{filename}"
     )
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_verbose_verification_metadata(
+    verbose: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    package_path = "linux/splunk-10.6.3.3-8bd1371c4fd1-linux-amd64.tgz"
+
+    def get(session: requests.Session, url: str, **kwargs: object) -> requests.Response:
+        if url.endswith("downloads.tsv"):
+            result = response(url, 200)
+            result._content = (
+                f"splunk\t10.6.3.3\thash\t{package_path}\tsha512 sig sig!{package_path}\n"
+            ).encode()
+            return result
+        return response(url, 200)
+
+    monkeypatch.setattr(requests.Session, "get", get)
+    args = ["--include-livehybrid", "-v", "10.6.3.3", "-t", "tgz", "enterprise"]
+    if verbose:
+        args.insert(0, "--verbose")
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == PACKAGE
+    if verbose:
+        assert f"LiveHybrid: {Path(PACKAGE).name}" in result.stderr
+        assert "SHA-512: available" in result.stderr
+        assert "Signature: not listed" in result.stderr
+    else:
+        assert "SHA-512:" not in result.stderr
